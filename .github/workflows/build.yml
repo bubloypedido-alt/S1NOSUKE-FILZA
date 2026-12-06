@@ -1,4 +1,3 @@
-
 name: Build IPA
 
 on:
@@ -25,7 +24,7 @@ jobs:
             -scheme S1NOSUKE \
             -configuration Release \
             -sdk iphoneos \
-            -derivedData build \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             build
 
