@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import ZIPFoundation
+import QuickLook
 
 struct ContentView: View {
     private let fm = FileManager.default
@@ -24,25 +25,32 @@ struct ContentView: View {
     @State private var editingName = false
     @State private var creating = false
     @State private var applications = false
+    @State private var openAfterApps = false
     @State private var appSearch = ""
     @State private var deleting = false
+    @State private var preview: URL?
 
     enum PickerMode: String, Identifiable {
         case files
         case folders
+
         var id: String { rawValue }
     }
 
-    var root: URL {
-        external ?? fm.urls(
+    var documents: URL {
+        fm.urls(
             for: .documentDirectory,
             in: .userDomainMask
         )[0]
     }
 
+    var root: URL {
+        external ?? documents
+    }
+
     var body: some View {
         NavigationView {
-            VStack {
+            VStack(spacing: 8) {
                 HStack {
                     Button {
                         if folder != root {
@@ -71,24 +79,36 @@ struct ContentView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .padding(.horizontal)
 
+                HStack {
+                    Text("Archivos: \(files.count)")
+                    Spacer()
+                    Text("S1NOSUKE")
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .padding(.horizontal)
+
                 List {
                     ForEach(files.filter {
                         search.isEmpty ||
-                        $0.lastPathComponent.localizedCaseInsensitiveContains(search)
+                        $0.lastPathComponent
+                            .localizedCaseInsensitiveContains(search)
                     }, id: \.self) { file in
+
                         HStack {
                             Button {
                                 if isFolder(file) {
                                     folder = file
                                     reload()
                                 } else {
-                                    notify(file.lastPathComponent)
+                                    preview = file
                                 }
                             } label: {
                                 Label(
                                     file.lastPathComponent,
                                     systemImage: isFolder(file)
-                                    ? "folder.fill" : "doc.fill"
+                                    ? "folder.fill"
+                                    : "doc.fill"
                                 )
                                 .foregroundColor(.primary)
                             }
@@ -171,12 +191,20 @@ struct ContentView: View {
                             external?.stopAccessingSecurityScopedResource()
                             external = nil
                             clipboard = nil
-                            folder = root
+                            folder = documents
                             reload()
                         }
 
                         Button("Abrir carpeta externa") {
                             picker = .folders
+                        }
+
+                        Button("Free Fire - Documentos") {
+                            picker = .folders
+                        }
+
+                        Button("Ubicaciones") {
+                            applications = true
                         }
 
                         Button("Actualizar") {
@@ -196,16 +224,26 @@ struct ContentView: View {
                 ) { urls in
                     picker = nil
 
-                    if mode == .folders {
-                        if let url = urls.first {
-                            openFolder(url)
+                    DispatchQueue.main.async {
+                        if mode == .folders {
+                            if let url = urls.first {
+                                openFolder(url)
+                            }
+                        } else {
+                            importFiles(urls)
                         }
-                    } else {
-                        importFiles(urls)
                     }
                 }
             }
-            .sheet(isPresented: $applications) {
+            .sheet(
+                isPresented: $applications,
+                onDismiss: {
+                    if openAfterApps {
+                        openAfterApps = false
+                        picker = .folders
+                    }
+                }
+            ) {
                 NavigationView {
                     List {
                         TextField(
@@ -213,47 +251,36 @@ struct ContentView: View {
                             text: $appSearch
                         )
 
-                        if appSearch.isEmpty ||
-                            "Free Fire".localizedCaseInsensitiveContains(appSearch) {
-
+                        ForEach(
+                            [
+                                "Free Fire",
+                                "Free Fire MAX",
+                                "Mis archivos",
+                                "Otras aplicaciones"
+                            ].filter {
+                                appSearch.isEmpty ||
+                                $0.localizedCaseInsensitiveContains(appSearch)
+                            },
+                            id: \.self
+                        ) { app in
                             Button {
+                                openAfterApps = true
                                 applications = false
-
-                                DispatchQueue.main.asyncAfter(
-                                    deadline: .now() + 0.6
-                                ) {
-                                    picker = .folders
-                                }
                             } label: {
                                 VStack(alignment: .leading) {
                                     Label(
-                                        "Free Fire",
-                                        systemImage: "gamecontroller.fill"
+                                        app,
+                                        systemImage: "folder.fill"
                                     )
 
-                                    Text("Seleccionar carpeta compartida")
+                                    Text("Seleccionar carpeta autorizada")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
                             }
                         }
 
-                        Button {
-                            applications = false
-
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.6
-                            ) {
-                                picker = .folders
-                            }
-                        } label: {
-                            Label(
-                                "Otras aplicaciones",
-                                systemImage: "folder"
-                            )
-                        }
-
-                        Text("Solo se pueden abrir carpetas autorizadas por iOS. Esta lista no detecta las aplicaciones instaladas.")
+                        Text("Selecciona una ubicación disponible en Archivos. Esta lista contiene accesos directos, no detecta las aplicaciones instaladas.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -283,6 +310,7 @@ struct ContentView: View {
                     )
                 }
             }
+            .quickLookPreview($preview)
             .confirmationDialog(
                 "¿Eliminar archivo?",
                 isPresented: $deleting
@@ -297,13 +325,14 @@ struct ContentView: View {
 
                 Button("Cancelar", role: .cancel) {}
             }
-            .alert("S1NOSUKE", isPresented: $showMessage) {
+            .alert("S1NOSUKE FILZA", isPresented: $showMessage) {
                 Button("Aceptar", role: .cancel) {}
             } message: {
                 Text(message)
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .preferredColorScheme(.dark)
     }
 
     func tool(
@@ -369,22 +398,52 @@ struct ContentView: View {
     func importFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
 
-        perform {
-            for url in urls {
-                let access = url.startAccessingSecurityScopedResource()
+        var imported = 0
+        var extracted = 0
+        var errors: [String] = []
 
-                defer {
-                    if access {
-                        url.stopAccessingSecurityScopedResource()
-                    }
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+
+            defer {
+                if access {
+                    url.stopAccessingSecurityScopedResource()
                 }
+            }
+
+            do {
+                let destination = availableURL(
+                    url.lastPathComponent
+                )
 
                 try fm.copyItem(
                     at: url,
-                    to: availableURL(url.lastPathComponent)
+                    to: destination
+                )
+
+                imported += 1
+
+                if destination.pathExtension.lowercased() == "zip" {
+                    try unzip(destination)
+                    extracted += 1
+                }
+            } catch {
+                errors.append(
+                    url.lastPathComponent + ": " +
+                    error.localizedDescription
                 )
             }
         }
+
+        reload()
+
+        var report = "Importados: \(imported)\nZIP extraídos: \(extracted)"
+
+        if !errors.isEmpty {
+            report += "\n" + errors.joined(separator: "\n")
+        }
+
+        notify(report)
     }
 
     func openFolder(_ url: URL) {
@@ -410,6 +469,7 @@ struct ContentView: View {
             if isFolder(file) &&
                 (folder.path == file.path ||
                  folder.path.hasPrefix(file.path + "/")) {
+
                 throw NSError(
                     domain: "S1NOSUKE",
                     code: 1,
@@ -420,13 +480,16 @@ struct ContentView: View {
                 )
             }
 
-            let destination = availableURL(file.lastPathComponent)
+            let destination = availableURL(
+                file.lastPathComponent
+            )
 
             if cutting {
                 try fm.moveItem(
                     at: file,
                     to: destination
                 )
+
                 clipboard = nil
                 cutting = false
             } else {
@@ -438,26 +501,30 @@ struct ContentView: View {
         }
     }
 
+    func unzip(_ file: URL) throws {
+        let destination = availableURL(
+            file.deletingPathExtension().lastPathComponent
+        )
+
+        try fm.createDirectory(
+            at: destination,
+            withIntermediateDirectories: false
+        )
+
+        do {
+            try fm.unzipItem(
+                at: file,
+                to: destination
+            )
+        } catch {
+            try? fm.removeItem(at: destination)
+            throw error
+        }
+    }
+
     func extract(_ file: URL) {
         perform {
-            let destination = availableURL(
-                file.deletingPathExtension().lastPathComponent
-            )
-
-            try fm.createDirectory(
-                at: destination,
-                withIntermediateDirectories: false
-            )
-
-            do {
-                try fm.unzipItem(
-                    at: file,
-                    to: destination
-                )
-            } catch {
-                try? fm.removeItem(at: destination)
-                throw error
-            }
+            try unzip(file)
         }
     }
 
@@ -470,6 +537,7 @@ struct ContentView: View {
               !name.contains("/"),
               name != ".",
               name != ".." else {
+
             editingName = false
             notify("Nombre no válido")
             return
@@ -486,10 +554,12 @@ struct ContentView: View {
                     withIntermediateDirectories: false
                 )
             } else if let file = selected {
-                try fm.moveItem(
-                    at: file,
-                    to: destination
-                )
+                if file != destination {
+                    try fm.moveItem(
+                        at: file,
+                        to: destination
+                    )
+                }
             }
         }
     }
@@ -522,6 +592,7 @@ struct NativePicker: UIViewControllerRepresentable {
     func makeUIViewController(
         context: Context
     ) -> UIDocumentPickerViewController {
+
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: folders ? [.folder] : [.item],
             asCopy: !folders
