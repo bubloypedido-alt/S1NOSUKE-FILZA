@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import ZIPFoundation
 
@@ -12,37 +13,36 @@ struct ContentView: View {
 
     @State private var files: [URL] = []
     @State private var search = ""
-    @State private var importing = false
-    @State private var openingFolder = false
+    @State private var picker: PickerMode?
+    @State private var external: URL?
     @State private var clipboard: URL?
     @State private var cutting = false
-    @State private var selected: URL?
-    @State private var newName = ""
-    @State private var renaming = false
-    @State private var creating = false
-    @State private var deleting = false
     @State private var message = ""
     @State private var showMessage = false
-    @State private var externalFolder: URL?
-    @State private var sharing: URL?
+    @State private var selected: URL?
+    @State private var newName = ""
+    @State private var editingName = false
+    @State private var creating = false
+    @State private var applications = false
+    @State private var appSearch = ""
+    @State private var deleting = false
+
+    enum PickerMode: String, Identifiable {
+        case files
+        case folders
+        var id: String { rawValue }
+    }
 
     var root: URL {
-        externalFolder ?? fm.urls(
+        external ?? fm.urls(
             for: .documentDirectory,
             in: .userDomainMask
         )[0]
     }
 
-    var filtered: [URL] {
-        files.filter {
-            search.isEmpty ||
-            $0.lastPathComponent.localizedCaseInsensitiveContains(search)
-        }
-    }
-
     var body: some View {
         NavigationView {
-            VStack(spacing: 8) {
+            VStack {
                 HStack {
                     Button {
                         if folder != root {
@@ -54,9 +54,8 @@ struct ContentView: View {
                     }
                     .disabled(folder == root)
 
-                    Text(folder.path)
-                        .font(.caption)
-                        .lineLimit(2)
+                    Text(folder.lastPathComponent)
+                        .font(.headline)
 
                     Spacer()
 
@@ -68,85 +67,86 @@ struct ContentView: View {
                 }
                 .padding()
 
-                List(filtered, id: \.self) { file in
-                    HStack {
-                        Image(systemName:
-                            isFolder(file) ? "folder.fill" :
-                            file.pathExtension.lowercased() == "zip" ?
-                            "archivebox.fill" : "doc.fill"
-                        )
-                        .foregroundColor(
-                            isFolder(file) ? .orange : .blue
-                        )
+                TextField("Buscar archivos", text: $search)
+                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .padding(.horizontal)
 
-                        Button {
-                            if isFolder(file) {
-                                folder = file
-                                reload()
-                            } else {
-                                selected = file
-                                notify(file.lastPathComponent)
-                            }
-                        } label: {
-                            Text(file.lastPathComponent)
-                                .foregroundColor(.primary)
-                        }
-
-                        Spacer()
-
-                        Menu {
-                            Button("Copiar") {
-                                clipboard = file
-                                cutting = false
-                                notify("Archivo copiado")
-                            }
-
-                            Button("Cortar") {
-                                clipboard = file
-                                cutting = true
-                                notify("Archivo listo para mover")
-                            }
-
-                            Button("Renombrar") {
-                                selected = file
-                                newName = file.lastPathComponent
-                                renaming = true
-                            }
-
-                            if file.pathExtension.lowercased() == "zip" {
-                                Button("Extraer ZIP") {
-                                    extract(file)
+                List {
+                    ForEach(files.filter {
+                        search.isEmpty ||
+                        $0.lastPathComponent.localizedCaseInsensitiveContains(search)
+                    }, id: \.self) { file in
+                        HStack {
+                            Button {
+                                if isFolder(file) {
+                                    folder = file
+                                    reload()
+                                } else {
+                                    notify(file.lastPathComponent)
                                 }
+                            } label: {
+                                Label(
+                                    file.lastPathComponent,
+                                    systemImage: isFolder(file)
+                                    ? "folder.fill" : "doc.fill"
+                                )
+                                .foregroundColor(.primary)
                             }
+                            .buttonStyle(BorderlessButtonStyle())
 
-                            Button("Exportar") {
-                                sharing = file
-                            }
+                            Spacer()
 
-                            Button("Eliminar", role: .destructive) {
-                                selected = file
-                                deleting = true
+                            Menu {
+                                Button("Copiar") {
+                                    clipboard = file
+                                    cutting = false
+                                    notify("Archivo copiado")
+                                }
+
+                                Button("Cortar") {
+                                    clipboard = file
+                                    cutting = true
+                                    notify("Archivo listo para mover")
+                                }
+
+                                Button("Renombrar") {
+                                    selected = file
+                                    newName = file.lastPathComponent
+                                    creating = false
+                                    editingName = true
+                                }
+
+                                if file.pathExtension.lowercased() == "zip" {
+                                    Button("Extraer ZIP") {
+                                        extract(file)
+                                    }
+                                }
+
+                                Button("Eliminar", role: .destructive) {
+                                    selected = file
+                                    deleting = true
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title2)
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.title2)
                         }
                     }
                 }
-                .searchable(text: $search, prompt: "Buscar archivos")
 
                 Divider()
 
                 HStack {
                     tool("Importar", "square.and.arrow.down") {
-                        importing = true
+                        picker = .files
                     }
 
                     Spacer()
 
                     tool("Carpeta", "folder.badge.plus") {
-                        newName = ""
                         creating = true
+                        newName = ""
+                        editingName = true
                     }
 
                     Spacer()
@@ -157,8 +157,8 @@ struct ContentView: View {
 
                     Spacer()
 
-                    tool("Ubicaciones", "folder") {
-                        openingFolder = true
+                    tool("Apps", "square.grid.2x2") {
+                        applications = true
                     }
                 }
                 .padding()
@@ -168,19 +168,15 @@ struct ContentView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button("Mis documentos") {
-                            externalFolder?.stopAccessingSecurityScopedResource()
-                            externalFolder = nil
+                            external?.stopAccessingSecurityScopedResource()
+                            external = nil
                             clipboard = nil
                             folder = root
                             reload()
                         }
 
                         Button("Abrir carpeta externa") {
-                            openingFolder = true
-                        }
-
-                        Button("Free Fire - Documentos") {
-                            notify("Selecciona una carpeta compartida por el juego, si está disponible en Archivos.")
+                            picker = .folders
                         }
 
                         Button("Actualizar") {
@@ -194,81 +190,101 @@ struct ContentView: View {
             .onAppear {
                 reload()
             }
-            .fileImporter(
-                isPresented: $importing,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
-                do {
-                    for url in try result.get() {
-                        let access = url.startAccessingSecurityScopedResource()
-                        defer {
-                            if access {
-                                url.stopAccessingSecurityScopedResource()
+            .sheet(item: $picker) { mode in
+                NativePicker(
+                    folders: mode == .folders
+                ) { urls in
+                    picker = nil
+
+                    if mode == .folders {
+                        if let url = urls.first {
+                            openFolder(url)
+                        }
+                    } else {
+                        importFiles(urls)
+                    }
+                }
+            }
+            .sheet(isPresented: $applications) {
+                NavigationView {
+                    List {
+                        TextField(
+                            "Buscar aplicaciones",
+                            text: $appSearch
+                        )
+
+                        if appSearch.isEmpty ||
+                            "Free Fire".localizedCaseInsensitiveContains(appSearch) {
+
+                            Button {
+                                applications = false
+
+                                DispatchQueue.main.asyncAfter(
+                                    deadline: .now() + 0.6
+                                ) {
+                                    picker = .folders
+                                }
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Label(
+                                        "Free Fire",
+                                        systemImage: "gamecontroller.fill"
+                                    )
+
+                                    Text("Seleccionar carpeta compartida")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
                             }
                         }
 
-                        try fm.copyItem(
-                            at: url,
-                            to: availableURL(url.lastPathComponent)
-                        )
+                        Button {
+                            applications = false
+
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.6
+                            ) {
+                                picker = .folders
+                            }
+                        } label: {
+                            Label(
+                                "Otras aplicaciones",
+                                systemImage: "folder"
+                            )
+                        }
+
+                        Text("Solo se pueden abrir carpetas autorizadas por iOS. Esta lista no detecta las aplicaciones instaladas.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
-                    reload()
-                    notify("Archivos importados correctamente")
-                } catch {
-                    reload()
-                    notify(error.localizedDescription)
+                    .navigationTitle("Aplicaciones")
+                    .toolbar {
+                        Button("Cerrar") {
+                            applications = false
+                        }
+                    }
                 }
             }
-            .sheet(isPresented: $openingFolder) {
-                FolderPicker { url in
-                    if url.startAccessingSecurityScopedResource() {
-                        externalFolder?.stopAccessingSecurityScopedResource()
-                        externalFolder = url
-                        clipboard = nil
-                        folder = url
-                        reload()
-                    } else {
-                        notify("No se obtuvo permiso para abrir esta carpeta.")
+            .sheet(isPresented: $editingName) {
+                NavigationView {
+                    Form {
+                        TextField("Nombre", text: $newName)
+
+                        Button("Guardar") {
+                            saveName()
+                        }
+
+                        Button("Cancelar") {
+                            editingName = false
+                        }
                     }
-                    openingFolder = false
-                }
-            }
-            .sheet(isPresented: $renaming) {
-                nameEditor("Renombrar") {
-                    guard let file = selected else { return }
-                    perform {
-                        try validateName()
-                        try fm.moveItem(
-                            at: file,
-                            to: folder.appendingPathComponent(newName)
-                        )
-                    }
-                    renaming = false
-                }
-            }
-            .sheet(isPresented: $creating) {
-                nameEditor("Nueva carpeta") {
-                    perform {
-                        try validateName()
-                        try fm.createDirectory(
-                            at: folder.appendingPathComponent(newName),
-                            withIntermediateDirectories: false
-                        )
-                    }
-                    creating = false
-                }
-            }
-            .sheet(isPresented: Binding(
-                get: { sharing != nil },
-                set: { if !$0 { sharing = nil } }
-            )) {
-                if let file = sharing {
-                    ShareSheet(url: file)
+                    .navigationTitle(
+                        creating ? "Nueva carpeta" : "Renombrar"
+                    )
                 }
             }
             .confirmationDialog(
-                "¿Eliminar este archivo?",
+                "¿Eliminar archivo?",
                 isPresented: $deleting
             ) {
                 Button("Eliminar", role: .destructive) {
@@ -278,6 +294,7 @@ struct ContentView: View {
                         }
                     }
                 }
+
                 Button("Cancelar", role: .cancel) {}
             }
             .alert("S1NOSUKE", isPresented: $showMessage) {
@@ -298,55 +315,23 @@ struct ContentView: View {
             VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.title2)
+
                 Text(title)
                     .font(.caption)
             }
+            .padding(5)
+            .contentShape(Rectangle())
         }
-    }
-
-    func nameEditor(
-        _ title: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        NavigationView {
-            Form {
-                TextField("Nombre", text: $newName)
-                Button("Guardar", action: action)
-                Button("Cancelar") {
-                    creating = false
-                    renaming = false
-                }
-            }
-            .navigationTitle(title)
-        }
-    }
-
-    func validateName() throws {
-        if newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            newName.contains("/") ||
-            newName == "." ||
-            newName == ".." {
-            throw NSError(
-                domain: "S1NOSUKE",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "Nombre no válido"
-                ]
-            )
-        }
+        .buttonStyle(BorderlessButtonStyle())
     }
 
     func reload() {
         do {
             files = try fm.contentsOfDirectory(
                 at: folder,
-                includingPropertiesForKeys: nil,
-                options: []
+                includingPropertiesForKeys: nil
             ).sorted {
-                if isFolder($0) != isFolder($1) {
-                    return isFolder($0)
-                }
-                return $0.lastPathComponent.localizedStandardCompare(
+                $0.lastPathComponent.localizedStandardCompare(
                     $1.lastPathComponent
                 ) == .orderedAscending
             }
@@ -358,10 +343,12 @@ struct ContentView: View {
 
     func isFolder(_ url: URL) -> Bool {
         var directory: ObjCBool = false
+
         fm.fileExists(
             atPath: url.path,
             isDirectory: &directory
         )
+
         return directory.boolValue
     }
 
@@ -379,6 +366,40 @@ struct ContentView: View {
         return destination
     }
 
+    func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+
+        perform {
+            for url in urls {
+                let access = url.startAccessingSecurityScopedResource()
+
+                defer {
+                    if access {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+
+                try fm.copyItem(
+                    at: url,
+                    to: availableURL(url.lastPathComponent)
+                )
+            }
+        }
+    }
+
+    func openFolder(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else {
+            notify("iOS no concedió acceso a esta carpeta")
+            return
+        }
+
+        external?.stopAccessingSecurityScopedResource()
+        external = url
+        clipboard = nil
+        folder = url
+        reload()
+    }
+
     func paste() {
         guard let file = clipboard else {
             notify("Primero copia o corta un archivo")
@@ -391,10 +412,10 @@ struct ContentView: View {
                  folder.path.hasPrefix(file.path + "/")) {
                 throw NSError(
                     domain: "S1NOSUKE",
-                    code: 2,
+                    code: 1,
                     userInfo: [
                         NSLocalizedDescriptionKey:
-                        "No puedes pegar una carpeta dentro de sí misma"
+                        "No puedes pegar dentro de la misma carpeta"
                     ]
                 )
             }
@@ -402,11 +423,17 @@ struct ContentView: View {
             let destination = availableURL(file.lastPathComponent)
 
             if cutting {
-                try fm.moveItem(at: file, to: destination)
+                try fm.moveItem(
+                    at: file,
+                    to: destination
+                )
                 clipboard = nil
                 cutting = false
             } else {
-                try fm.copyItem(at: file, to: destination)
+                try fm.copyItem(
+                    at: file,
+                    to: destination
+                )
             }
         }
     }
@@ -434,12 +461,46 @@ struct ContentView: View {
         }
     }
 
+    func saveName() {
+        let name = newName.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !name.isEmpty,
+              !name.contains("/"),
+              name != ".",
+              name != ".." else {
+            editingName = false
+            notify("Nombre no válido")
+            return
+        }
+
+        editingName = false
+
+        perform {
+            let destination = folder.appendingPathComponent(name)
+
+            if creating {
+                try fm.createDirectory(
+                    at: destination,
+                    withIntermediateDirectories: false
+                )
+            } else if let file = selected {
+                try fm.moveItem(
+                    at: file,
+                    to: destination
+                )
+            }
+        }
+    }
+
     func perform(_ action: () throws -> Void) {
         do {
             try action()
             reload()
-            notify("Operación completada")
+            notify("Operación completada correctamente")
         } catch {
+            reload()
             notify(error.localizedDescription)
         }
     }
@@ -450,21 +511,25 @@ struct ContentView: View {
     }
 }
 
-struct FolderPicker: UIViewControllerRepresentable {
-    var onPick: (URL) -> Void
+struct NativePicker: UIViewControllerRepresentable {
+    let folders: Bool
+    let completion: ([URL]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick)
+        Coordinator(completion: completion)
     }
 
     func makeUIViewController(
         context: Context
     ) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.folder],
-            asCopy: false
+            forOpeningContentTypes: folders ? [.folder] : [.item],
+            asCopy: !folders
         )
+
+        picker.allowsMultipleSelection = !folders
         picker.delegate = context.coordinator
+
         return picker
     }
 
@@ -474,37 +539,23 @@ struct FolderPicker: UIViewControllerRepresentable {
     ) {}
 
     class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var onPick: (URL) -> Void
+        let completion: ([URL]) -> Void
 
-        init(onPick: @escaping (URL) -> Void) {
-            self.onPick = onPick
+        init(completion: @escaping ([URL]) -> Void) {
+            self.completion = completion
         }
 
         func documentPicker(
             _ controller: UIDocumentPickerViewController,
             didPickDocumentsAt urls: [URL]
         ) {
-            if let url = urls.first {
-                onPick(url)
-            }
+            completion(urls)
+        }
+
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController
+        ) {
+            completion([])
         }
     }
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(
-        context: Context
-    ) -> UIActivityViewController {
-        UIActivityViewController(
-            activityItems: [url],
-            applicationActivities: nil
-        )
-    }
-
-    func updateUIViewController(
-        _ controller: UIActivityViewController,
-        context: Context
-    ) {}
 }
